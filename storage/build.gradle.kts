@@ -1,7 +1,3 @@
 plugins {
-    id("java-conventions")
-}
-
-dependencies {
-    implementation(project(":contracts"))
+    id("core-module-conventions")
 }
