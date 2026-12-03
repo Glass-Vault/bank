@@ -1,0 +1,15 @@
+{
+  "name": "glass-vault",
+  "private": true,
+  "workspaces": [
+    "web/customer"
+  ],
+  "engines": {
+    "node": "^22.22.2 || ^24.15.0 || >=26.0.0"
+  },
+  "scripts": {
+    "lint": "npm run lint --workspaces",
+    "test": "npm run test --workspaces",
+    "build": "npm run build --workspaces"
+  }
+}
