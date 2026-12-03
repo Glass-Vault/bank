@@ -1,0 +1,9 @@
+spring:
+  application:
+    name: glass-vault-api
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
