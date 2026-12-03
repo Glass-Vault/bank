@@ -1,0 +1,38 @@
+# Gradle
+.gradle/
+build/
+!gradle/wrapper/gradle-wrapper.jar
+.kotlin/
+
+# Java
+*.class
+*.log
+hs_err_pid*
+
+# Node and web apps
+node_modules/
+dist/
+coverage/
+*.tsbuildinfo
+.vite/
+npm-debug.log*
+
+# Local environment (copy .env.example to .env)
+.env
+.env.*
+!.env.example
+
+# IDEs
+.idea/
+*.iml
+out/
+.vscode/*
+!.vscode/extensions.json
+.classpath
+.project
+.settings/
+bin/
+
+# OS
+.DS_Store
+Thumbs.db
