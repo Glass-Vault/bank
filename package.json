@@ -2,7 +2,8 @@
   "name": "glass-vault",
   "private": true,
   "workspaces": [
-    "web/customer"
+    "web/customer",
+    "web/backoffice"
   ],
   "engines": {
     "node": "^22.22.2 || ^24.15.0 || >=26.0.0"
