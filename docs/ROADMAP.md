@@ -85,7 +85,7 @@ The simulator scheduler, the invariant checker and the reference ledger are hand
 | C6 | 1–2 | End-to-end test: log in, send money, see it in history | Mock API until A4 and B4 | Green in CI |
 | C7 | 3–4 | Network faults in the simulator: drop, delay, duplicate, reorder, partition | C3 | David's sagas run under faults |
 | C8 | 3–4 | Storage parity tests with Testcontainers: PostgreSQL adapter against simulated storage | B6 | Run in CI on every push |
-| C9 | 3–4 | Live chaos mode: Toxiproxy, shard-kill endpoint, bot traffic, chaos panel, live invariant panel | Per-shard checks until B5 | A shard dies in the demo and the panel stays green |
+| C9 | 3–4 | Live chaos mode: message faults in the network adapter, Toxiproxy, shard-kill endpoint, bot traffic, chaos panel, live invariant panel | Per-shard checks until B5 | A shard dies in the demo and the panel stays green |
 | C10 | 3–4 | Chaos session recorder, deterministic replay in the simulator, replay viewer | Session log format from Day 0 | Invariant 12 green for every recorded session |
 | C11 | 3–4 | Hosted demo with demo logins and a nightly reset | C1 | A public link works |
 | C12 | 5 | Hash-chained audit log with a head API for the transparency page | B2 | Invariant 11 green |
