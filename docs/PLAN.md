@@ -141,7 +141,7 @@ Every bug becomes a permanent regression test (its seed or its recorded session)
 | Engine, storage core, simulator | Plain Java 21, no framework | Deterministic; the simulator replaces every clock, network and disk call |
 | Ledger cluster | Shards talking directly over a small protocol; the source shard coordinates each saga | The simulator covers the whole protocol |
 | Real storage | PostgreSQL per shard, as an adapter | Atomic appends on the real deployment |
-| Product services | Spring Boot 3 | Payment APIs, auth and back office |
+| Product services | Spring Boot 4 | Payment APIs, auth and back office |
 | Event bus | Kafka through a transactional outbox, after the ledger only | History, read models and notifications; never shard-to-shard |
 | Identity | Keycloak (OpenID Connect, two-factor codes) | Real login without custom password handling |
 | Web apps | React, TypeScript, Vite, TanStack Query | Typed client generated from OpenAPI |
