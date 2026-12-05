@@ -31,6 +31,7 @@ out/
 .classpath
 .project
 .settings/
+.claude/settings.local.json
 bin/
 
 # OS
