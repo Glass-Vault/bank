@@ -36,6 +36,8 @@ To be written by David. Already fixed by the plan and the other records:
 
 DR-003 proposes, for David to confirm: keys scoped by client and kept for ever; a reused key with a different payload rejected with `IDEMPOTENCY_CONFLICT`; rejection reason codes `INSUFFICIENT_FUNDS`, `UNKNOWN_ACCOUNT`, `RESERVATION_CLOSED`, `ABOVE_TOLERANCE`, `SHARD_UNAVAILABLE` and `TIMEOUT`. DR-001 asks this half to define the account naming and how group keys are composed from command keys.
 
+Also proposed by DR-003's owner, for David to confirm: opening an account and changing its limits (overdraft limit, stand-in caps) are commands. Each produces an entry group with no entries and a `ledger.account.opened` or `ledger.account.limits-changed` event, so the limits that invariant 3 and recovery need are in the log.
+
 ### One event per entry group
 
 Every entry group carries exactly one event (DR-001), so every committed group becomes exactly one event on the outbox and one record on Kafka. A cross-shard transfer is two groups, so it produces two events, one per shard, linked by their correlation ID. A group with no entries, such as a rejection, still carries its event.
@@ -73,7 +75,8 @@ record EventEnvelope(
 
 ### Payload format
 
-- **JSON in UTF-8**, with `lowerCamelCase` field names, amounts as integers in minor units, timestamps as integer epoch milliseconds, and no floating-point numbers.
+- **JSON in UTF-8**, with `lowerCamelCase` field names, amounts as integers in minor units, and no floating-point numbers.
+- **No timestamps in payloads.** Event time and recorded time are in the envelope. Keeping them out of the payload means a retried command produces an identical event, which DR-001's duplicate check relies on.
 - **Typed in `contracts`.** Each event type is a record implementing `LedgerEvent` (`type()`, `schemaVersion()`, `toJson()`). `toJson()` is a small hand-written encoder with a fixed field order and no whitespace, so the same event always gives the same bytes, in the simulator and live. `contracts` stays JDK-only.
 - **Storage never parses payloads.** Consumers in `api` read them with Jackson.
 - Binary formats (Protobuf, Avro) and anything that needs a schema registry are out of scope. A later record can supersede this if payload size ever matters.
@@ -82,6 +85,7 @@ record EventEnvelope(
 
 `type` is a dotted string, `<domain>.<thing>.<past-tense verb>`. The engine owns the list; this record fixes the shape. Proposed first set, matching the reservation endings in DR-003:
 
+- `ledger.account.opened`, `ledger.account.limits-changed`
 - `ledger.transfer.committed`, `ledger.transfer.rejected`, `ledger.transfer.cancelled`
 - `ledger.reservation.opened`, `ledger.reservation.captured` (not final), `ledger.reservation.settled`, `ledger.reservation.partly-settled`, `ledger.reservation.released`, `ledger.reservation.expired`
 - Later, additively: `ledger.reservation.increased` and `ledger.refund.committed` (A7), `card.authorization.stood-in` (A9)
@@ -110,7 +114,7 @@ record EventEnvelope(
 ### Relation to the other records
 
 - **The chaos session log (DR-005)** records storage calls with their results, which include the full entry groups and their events, so it does not need the envelope. The replay viewer builds envelopes from those groups to show them.
-- **The audit chain (C12, invariant 11)** links one entry per committed group or staff action (DR-003). Proposal: a group's link hashes a canonical encoding of the `CommittedGroup`, including the event's canonical JSON, so it covers the entries and both timestamps, not only the event.
+- **The audit chain (C12, invariant 11)** links one entry per committed group or staff action (DR-003). A group's link hashes a canonical encoding of the whole `CommittedGroup`, including the event's canonical JSON, so it covers the entries and both timestamps, not only the event. `contracts` therefore holds a hand-written canonical encoder for `CommittedGroup` too, with the same rules as payloads: fixed field order, no whitespace, integers only.
 
 ## Consequences
 
@@ -138,4 +142,4 @@ Need the other owners' sign-off before this record is Accepted:
 
 1. **(David)** Is one event per group enough, or is there a case that needs two events from one atomic write?
 2. **(David)** The event types the engine will emit in weeks 1–2 and 3–4, so B4 and B7 can be written against a stable list.
-3. **(Cristi)** Should the audit chain hash the whole `CommittedGroup` as proposed, or only the event?
+3. **(David)** Account opening and limit changes as commands with empty groups, as proposed under "Commands".

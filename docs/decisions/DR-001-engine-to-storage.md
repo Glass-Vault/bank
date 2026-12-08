@@ -31,7 +31,7 @@ The engine writes **entry groups**, the term from DR-003: the entries one comman
 - **Event time is per group.** The command sets it once at the ingress (DR-002), and every group the command produces carries it.
 - **Recorded time is per group,** stamped by storage at commit from the node's `Clock`: `max(clock.now(), the previous group's recorded time)`, so it never goes backwards along the log. The recorded-time view "as of t" is therefore always a prefix of the log.
 - **Corrections are new groups, never edits.** The interface has no update or delete. A correction is a new group, usually with an earlier event time, so it shows in the past in the event-time view and only from its recorded time on in the recorded-time view (DR-003).
-- **A group may have no entries.** It then records a decision durably and under its key, such as a rejected command (so a retry gets the same answer, DR-003) or a saga step.
+- **A group may have no entries.** It then records a decision durably and under its key: a rejected command (so a retry gets the same answer, DR-003), a saga step, or an account being opened or its limits changed (DR-004). Account settings are therefore in the log too, so recovery and the checker rebuild each account's overdraft limit and stand-in caps from it.
 
 ### Types
 
@@ -86,10 +86,11 @@ interface Storage {
 
 - **`append`** is atomic: the group, its entries and its event land together or not at all. It returns only once the group is durable: synced through `Disk` in the core, a committed transaction in PostgreSQL.
 - **Validation.** An empty or balanced list of entries is accepted. Storage throws `IllegalArgumentException` and writes nothing if an amount is not positive, if debits and credits differ, or if a field is missing; it throws `ArithmeticException` if a sum overflows (`Math.addExact`). These are engine bugs, not business outcomes. Storage checks only that the books balance, not that the right accounts move.
-- **Idempotency.** If `key` is already committed with an equal `EntryGroup` (record equality), `append` writes nothing and returns the original sequence and recorded time with `duplicate = true`. If it is committed with a different group, `append` writes nothing and returns `Conflict`. Keys are kept for ever per shard.
+- **Idempotency.** If `key` is already committed with the same content, `append` writes nothing and returns the original sequence and recorded time with `duplicate = true`. If it is committed with different content, `append` writes nothing and returns `Conflict`. Keys are kept for ever per shard.
+- **Same content** means an equal correlation ID, equal entries and an equal event (type, schema version and payload). **Event time is not compared:** the ingress stamps it on every request (DR-002), so a client's retry of the same command carries a new one and must still count as a duplicate. The committed group keeps the first event time; `find` returns it. For the same reason, event payloads carry no timestamps (DR-004).
 - **`find`** returns the group committed under a key, if any. The engine uses it to answer retries with the real outcome and, after a crash, to learn whether an append it had started was committed.
 - **Balances.** `balanceAt` is the sum of credits minus the sum of debits for `account` over all groups with `sequence ≤ asOf`. Since every group balances, all balances on all shards add up to zero (DR-003, invariant 1); customer accounts are normally positive and external accounts can go negative. `balanceAt(account, latestSequence())` must be cheap, because the engine calls it on the hot path; older sequences may be slower in B2.
-- **`read`** returns committed groups in log order. The engine uses it in `onStart` to rebuild its state (reservations, sagas, timers, DR-002), and the checker's `LedgerView` (DR-003) is built on it and `balanceAt`.
+- **`read`** returns committed groups in log order. The engine uses it in `onStart` to rebuild its state (reservations, sagas, timers, DR-002), and the checker's `LedgerView` (DR-003) is built on it and `balanceAt` alone: reservation and transfer states come from events and correlation IDs, and account limits from the account groups.
 - **Calls are synchronous** (DR-002's open point): in the simulator they return at once; on the real deployment each one is a PostgreSQL transaction.
 
 ### Accounts and reservations
@@ -136,6 +137,7 @@ Consistent snapshots (B5), as-of queries by event time and by recorded time (B8)
 - **Signed amounts without `EntryType`.** An explicit debit or credit is easier to read and avoids sign mistakes and `Long.MIN_VALUE` overflow.
 - **A global sequence across shards.** It would coordinate shards on every write. Cross-shard consistency comes from snapshots (B5).
 - **The outbox as a separate call in a transaction.** The fake and the core have no transaction to wrap; one `append` keeps atomicity in the interface and maps to one SQL transaction in B6.
+- **Duplicates as whole-group equality, event time included** (the first version of this record). Every client retry carries a new event time from the ingress, so a retry would get `Conflict` instead of its original result.
 - **A separate `StorageReader` interface.** Two interfaces for one small store add ceremony; the engine reads the log only on recovery.
 
 ## Open questions
@@ -143,8 +145,6 @@ Consistent snapshots (B5), as-of queries by event time and by recorded time (B8)
 Need David's sign-off before this record is Accepted:
 
 1. **Account naming:** is the proposed grammar right, or should `AccountId` be structured (owner and kind) so the compiler enforces it?
-2. **Empty groups:** does the engine want to record rejections and saga steps as groups with no entries?
-3. **Keys:** how does the engine compose a group's key from the command's key (scoped by client, DR-003), including the destination leg of a cross-shard transfer, for example `<command key>/credit`?
+2. **Empty groups:** does the engine record rejections, saga steps, account openings and limit changes as groups with no entries?
+3. **Keys:** how does the engine compose a group's key from the command's key (scoped by client, DR-003), including the destination leg of a cross-shard transfer, for example `<command key>/credit`? DR-003's invariant 2 groups entry groups by key, so it depends on this rule.
 4. **Recovery:** are `read` and `find` enough, or does the engine need reads by correlation ID?
-
-For Cristi: can `LedgerView` (DR-003) be built on `read` and `balanceAt` alone?
