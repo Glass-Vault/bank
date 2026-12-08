@@ -29,7 +29,7 @@ Builds on DR-001 (entry groups, sequence numbers, timestamps) and DR-002 (no ran
 
 To be written by David. Already fixed by the plan and the other records:
 
-- Money is a `long` in minor units.
+- Money is a `long` in minor units, in one currency for the whole bank. No amount carries a currency code; more currencies are out of scope (the plan's Won't list).
 - Every command that changes state carries an idempotency key and is applied at most once.
 - Commands carry their event time, set at the ingress (DR-002).
 - They are immutable records in `contracts`, used by both the engine and the reference ledger (DR-003).

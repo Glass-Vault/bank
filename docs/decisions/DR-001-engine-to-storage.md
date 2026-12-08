@@ -30,6 +30,7 @@ The engine writes **entry groups**, the term from DR-003: the entries one comman
 - **One sequence number per group.** Sequence numbers are per shard, start at 1, go up by one per committed group and never have gaps. `(shard, sequence)` identifies a group, its event (DR-004) and its audit link (DR-003, invariant 11).
 - **Event time is per group.** The command sets it once at the ingress (DR-002), and every group the command produces carries it.
 - **Recorded time is per group,** stamped by storage at commit from the node's `Clock`: `max(clock.now(), the previous group's recorded time)`, so it never goes backwards along the log. The recorded-time view "as of t" is therefore always a prefix of the log.
+- **Corrections are new groups, never edits.** The interface has no update or delete. A correction is a new group, usually with an earlier event time, so it shows in the past in the event-time view and only from its recorded time on in the recorded-time view (DR-003).
 - **A group may have no entries.** It then records a decision durably and under its key, such as a rejected command (so a retry gets the same answer, DR-003) or a saga step.
 
 ### Types
