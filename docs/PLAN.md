@@ -132,7 +132,7 @@ The simulator proves the design; the other layers prove the real system behaves 
 | Chaos on the real deployment (Toxiproxy) | The live invariant panel stays green under faults | Cristi |
 | Load (k6) | Throughput, p99 latency and the hot-account split | David |
 
-Every bug becomes a permanent regression test (its seed or its recorded session). The good ones get a write-up crediting two people: the owner of the code and the owner of the tool that found it.
+Every bug becomes a permanent regression test: its seed, or for a bug found in live chaos mode, a seed that reproduces it (see DR-005). The good ones get a write-up crediting two people: the owner of the code and the owner of the tool that found it.
 
 ## Tech stack
 
@@ -146,7 +146,7 @@ Every bug becomes a permanent regression test (its seed or its recorded session)
 | Identity | Keycloak (OpenID Connect, two-factor codes) | Real login without custom password handling |
 | Web apps | React, TypeScript, Vite, TanStack Query | Typed client generated from OpenAPI |
 | Proof of liabilities | Salted SHA-256 Merkle sum tree in Java; proof check in TypeScript | The customer's browser verifies, not the server |
-| Fault injection | Toxiproxy, a shard-kill endpoint, a chaos session recorder | Live chaos mode and deterministic replay |
+| Fault injection | Message faults in our own network adapter, Toxiproxy for database and Kafka connections, a shard-kill endpoint, a chaos session recorder | Live chaos mode and deterministic replay |
 | Tests | JUnit 5, jqwik, Testcontainers, Playwright, k6 | See the testing strategy |
 | Local run, CI, demo | Docker Compose, GitHub Actions, one small cloud server | One command to run; tests and a simulator run on every push; nightly demo reset |
 
