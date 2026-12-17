@@ -47,6 +47,13 @@ jobs:
       - name: Install
         run: npm ci
 
+      - name: Generated API client is up to date
+        # Regenerates web/api-client/src/schema.ts from the OpenAPI document and fails if it
+        # differs from the committed file. Fix: npm run generate:api, then commit the result.
+        run: |
+          npm run generate:api
+          git diff --exit-code -- web/api-client/src/schema.ts
+
       - name: Lint
         run: npm run lint
 

@@ -74,6 +74,19 @@ services:
       retries: 15
       start_period: 30s
 
+  api-mock:
+    # Prism serving the examples of the OpenAPI document (D0.3), like `npm run mock`.
+    # Optional, so a plain `docker compose up` leaves it out. Start it with:
+    #   docker compose --profile mock up -d api-mock
+    image: stoplight/prism:5
+    profiles: [mock]
+    init: true
+    command: mock --host 0.0.0.0 --port 4010 /spec/openapi.yaml
+    volumes:
+      - ./api/src/main/resources/openapi.yaml:/spec/openapi.yaml:ro
+    ports:
+      - "${API_MOCK_PORT:-4010}:4010"
+
 volumes:
   postgres-data:
   keycloak-data:
