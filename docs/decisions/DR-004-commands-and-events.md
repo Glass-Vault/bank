@@ -11,7 +11,7 @@ The layers meet on shared types in `contracts`:
 - **Entry groups** are what storage records (DR-001). Radu owns their shape.
 - **Events** are what leaves the ledger through the outbox (B3) into Kafka (B7). Radu owns the envelope and format; the engine owns the list of event types.
 
-This record has two halves. The command half is David's and is written in this file when he opens his part of the pull request. The event half is below.
+This record has two halves: the command half (David's) and the event half (Radu's), both below.
 
 Events feed everything after the ledger, never shard-to-shard traffic (design decision 1):
 
@@ -27,20 +27,121 @@ Builds on DR-001 (entry groups, sequence numbers, timestamps) and DR-002 (no ran
 
 ### Commands (David)
 
-To be written by David. Already fixed by the plan and the other records:
+Already fixed by the plan and the other records:
 
 - Money is a `long` in minor units, in one currency for the whole bank. No amount carries a currency code; more currencies are out of scope (the plan's Won't list).
 - Every command that changes state carries an idempotency key and is applied at most once.
 - Commands carry their event time, set at the ingress (DR-002).
 - They are immutable records in `contracts`, used by both the engine and the reference ledger (DR-003).
 
-DR-003 proposes, for David to confirm: keys scoped by client and kept for ever; a reused key with a different payload rejected with `IDEMPOTENCY_CONFLICT`; rejection reason codes `INSUFFICIENT_FUNDS`, `UNKNOWN_ACCOUNT`, `RESERVATION_CLOSED`, `ABOVE_TOLERANCE`, `SHARD_UNAVAILABLE` and `TIMEOUT`. DR-001 asks this half to define the account naming and how group keys are composed from command keys.
+#### Account naming
 
-Also proposed by DR-003's owner, for David to confirm: opening an account and changing its limits (overdraft limit, stand-in caps) are commands. Each produces an entry group with no entries and a `ledger.account.opened` or `ledger.account.limits-changed` event, so the limits that invariant 3 and recovery need are in the log.
+`AccountId` stays `record AccountId(String value)` (DR-001): storage only compares the strings. `contracts` adds static factories and queries on it, so code that builds IDs gets the compiler's help and the engine, the checker, the reference ledger and `api` share one parser: `AccountId.customer("7")`, `id.reserved()`, `id.standIn()`, `id.tolerance()`, `AccountId.transit(from, to)`, `AccountId.bank("fees")`, `AccountId.external("card-network")`, and `isCustomer()`, `parent()` and similar. The constructor rejects a string outside the grammar.
+
+| Account | ID | Where it lives |
+| --- | --- | --- |
+| Customer | `acc-<n>` | One shard, chosen by A5's topology; the shard is not encoded in the ID |
+| Reserved sub-account | `acc-<n>:reserved` | The parent's shard |
+| Stand-in receivable | `acc-<n>:standin` | The parent's shard |
+| Tolerance receivable | `acc-<n>:tolerance` | The parent's shard (DR-003, tolerance shortfall) |
+| Transit | `transit:<from>:<to>` | Both shards of the pair, under the same ID |
+| Bank-owned | `bank:<name>` (fees, settlement) | Every shard, under the same ID |
+| External | `ext:<name>` (card network, clearing house, funding) | Every shard, under the same ID |
+
+- Segments are `[a-z0-9-]+`, separated by `:`.
+- An account that exists on several shards under one ID is one account whose balance is the sum of its copies. A cross-shard transfer debits into `transit:<from>:<to>` on the source and out of it on the destination, so the pair's sum equals the amount pending and is zero once every transfer has resolved; each copy on its own is not. Bank-owned and external accounts are booked on the shard where the business happens, which is A6's hot-account split.
+
+#### Idempotency keys
+
+- **Scope.** The ingress composes the key as `<client>/<home account>/<client key>`. The client is the authenticated principal (`customer-12`, `card-network`, `bot-3`), `[a-z0-9-]{1,64}`. The client key is `[A-Za-z0-9_-]{1,64}`. The home account is the account the command is routed by (see "Commands"). Each home account lives on one shard, so per-shard storage enforces uniqueness completely, with no coordination between shards. The same client key used from two home accounts is two commands.
+- Keys are kept for ever.
+- **Step keys.** A command's key `K` is its base key; each group it produces has `K` or `K` plus a fixed suffix, so a saga retried after a crash produces the same keys. A client key cannot contain `/`, so a suffix never collides with one.
+
+| Group | Shard | Key |
+| --- | --- | --- |
+| Same-shard transfer, deposit, reserve, capture, release, account commands, and any rejection | home | `K` |
+| Cross-shard transfer: debit into transit | source | `K` |
+| The destination's credit, **or** its refusal | destination | `K/credit` |
+| The source records the destination's answer: completed or cancelled | source | `K/outcome` |
+| Expiry when the timer fires | home | `<reserve key>/expire` |
+| Stand-in records (protocol in the A9 spec) | standby / home | `K/standin` |
+
+- `K/credit` and `K/outcome` are single keys on purpose: storage then guarantees that each side commits only one decision, even when a duplicated or late message arrives after a timeout. The source commits "cancelled" under `K/outcome` only after the destination has committed a refusal under `K/credit`. A timeout never allows it, because the credit may still be in flight; the source keeps retrying, and invariant 4 is judged once faults stop.
+- All groups of one command share its base key, which is what DR-003's invariant 2 groups by.
+
+#### Retries and reused keys
+
+- **The engine calls `find` before deciding.** If the key is committed and the incoming command's canonical encoding equals the recorded `command` (see "Payload format"), the engine answers with the recorded outcome. If it differs, the engine answers `IDEMPOTENCY_CONFLICT` and writes nothing. The engine never recomputes the outcome of a known key, because the account's state may have changed since; storage's `Conflict` is only a safety net against engine bugs.
+- **Every decision made under a key is a group,** with no entries if no money moves: rejections, the destination's refusal, the "completed" outcome, account openings and limit changes (DR-001). So a retry always gets the same answer, and the checker can verify invariant 2 from the log alone.
+
+#### Commands
+
+```java
+sealed interface Command permits OpenAccount, ChangeLimits, Deposit, Transfer, Reserve, Capture, Release {
+    IdempotencyKey key();    // scoped: <client>/<home account>/<client key>
+    long eventTime();        // set at the ingress (DR-002)
+    AccountId home();        // the account the command is routed by
+}
+
+record OpenAccount(IdempotencyKey key, long eventTime, AccountId account, long overdraftLimit) implements Command {}
+record ChangeLimits(IdempotencyKey key, long eventTime, AccountId account, long overdraftLimit) implements Command {}
+record Deposit(IdempotencyKey key, long eventTime, AccountId account, AccountId source, long amount) implements Command {}
+record Transfer(IdempotencyKey key, long eventTime, AccountId from, AccountId to, long amount) implements Command {}
+record Reserve(IdempotencyKey key, long eventTime, AccountId account, AccountId payee, long amount,
+               long ttlMillis, ToleranceProfile toleranceProfile) implements Command {}
+record Capture(IdempotencyKey key, long eventTime, CorrelationId reservation, long amount, boolean isFinal) implements Command {}
+record Release(IdempotencyKey key, long eventTime, CorrelationId reservation) implements Command {}
+
+enum ToleranceProfile { NONE, TIP, FUEL, TRAVEL }   // encoded by name; never in a hash key (DR-002)
+```
+
+| Command | Home account | Writes | Event |
+| --- | --- | --- | --- |
+| `OpenAccount` | `account` | an empty group | `ledger.account.opened` |
+| `ChangeLimits` | `account` | an empty group | `ledger.account.limits-changed` |
+| `Deposit` | `account` | debit `source` (an `ext:` account), credit `account` | `ledger.transfer.committed` |
+| `Transfer` | `from` | one group if `to` is on the same shard, otherwise the saga in "Idempotency keys" | see "Event types" |
+| `Reserve` | `account` | debit `account`, credit `account:reserved` | `ledger.reservation.opened` |
+| `Capture` | the reservation's account, parsed from the reservation ID | debit `:reserved`, credit `payee`; a final capture also releases the rest | `.captured`, `.settled` or `.partly-settled` |
+| `Release` | the reservation's account, parsed from the reservation ID | debit `:reserved`, credit the account | `ledger.reservation.released` |
+
+- **Constructors validate.** An amount ≤ 0, `from` equal to `to`, `ttlMillis` ≤ 0, a negative `overdraftLimit`, or an ID or key outside its grammar throws `IllegalArgumentException`. The ingress answers HTTP 400 and nothing is recorded, so no reason code is needed for malformed commands.
+- **A reservation's ID is its reserve command's scoped key.** The correlation ID of every group a command produces is its base key `K`; captures and releases refer to the reservation by that ID. The ID's middle segment is the reserve command's home account, the reserved account, so the ingress builds a `Capture` or `Release` key and routes the command by parsing the ID, with no lookup. For card payments the key is built from the card network's authorization ID, so the card adapter needs no mapping table.
+- **`overdraftLimit`** is how far the available balance may go below zero, a non-negative `long`, default 0 (DR-003). It is the only per-account limit. **Stand-in caps are bank-wide constants,** the same on every node (DR-003), because the node that approves a stand-in cannot read the account's shard.
+- **`ChangeLimits` is rejected with `DEBT_OUTSTANDING`** while the account's `:tolerance` or `:standin` receivable is not zero, so changing a limit never moves money. (Placeholder, finalised in the A7 and A9 specs.)
+- **`payee`** must be on the home shard or a `bank:` or `ext:` account in weeks 1–2. A capture to a customer on another shard (step-up approval, A10) runs as a cross-shard transfer out of the reserved sub-account; A10's spec defines it.
+- **Expiry is not a command.** When `ledger.reservation.opened` commits, the engine sets a timer for its recorded time plus `ttlMillis`, on the home shard's clock. When it fires, the engine writes the expiry under `<reserve key>/expire`. The expiry group's event time is the deadline (the reservation's recorded time plus `ttlMillis`), not the moment the timer happened to fire, so the event-time view shows the expiry when it was due. The reference ledger receives expiry as an input that moves time forward (DR-003).
+- **Added later, additively:** `IncreaseReservation` and `Refund` (A7), and the stand-in commands (A9).
+
+#### Replies
+
+```java
+sealed interface CommandResult {
+    record Accepted(Sequence sequence, Outcome outcome) implements CommandResult {}  // sequence of the group under K
+    record Rejected(ReasonCode reason) implements CommandResult {}
+}
+
+sealed interface Outcome {
+    record Completed() implements Outcome {}
+    record Pending() implements Outcome {}                    // cross-shard: debited into transit, waiting for the destination
+    record Cancelled(ReasonCode reason) implements Outcome {} // the destination refused; the reason is the refusal's
+}
+```
+
+- A same-shard transfer and every other command answer `Completed`. A cross-shard `Transfer` answers `Pending` once the source has debited into transit.
+- **Polling.** A client polls a pending transfer by its key, either by retrying the same command or with a read-only status query that carries only the key (reads are not commands and carry no key of their own). The engine answers from `find(K)` and `find(K/outcome)`: `Pending` until `K/outcome` exists, then `Completed` or `Cancelled`. The answer only moves forward, from `Pending` to one final outcome, never back and never from one final outcome to the other.
+
+#### Reason codes
+
+| Recorded as `ledger.command.rejected` (a decision under the key) | Never recorded |
+| --- | --- |
+| `INSUFFICIENT_FUNDS`, `UNKNOWN_ACCOUNT`, `UNKNOWN_RESERVATION`, `ACCOUNT_EXISTS`, `RESERVATION_CLOSED`, `ABOVE_TOLERANCE`, `DEBT_OUTSTANDING` (placeholder, A7/A9) | `SHARD_UNAVAILABLE` and `TIMEOUT` (transport; `TIMEOUT` means the outcome is unknown, DR-003), `IDEMPOTENCY_CONFLICT` (not a decision under that key) |
+
+The destination's `ledger.transfer.refused` uses the same codes, for example `UNKNOWN_ACCOUNT`. Later codes are additive: `CARD_FROZEN` (A8), `STAND_IN_LIMIT` (A9).
 
 ### One event per entry group
 
-Every entry group carries exactly one event (DR-001), so every committed group becomes exactly one event on the outbox and one record on Kafka. A cross-shard transfer is two groups, so it produces two events, one per shard, linked by their correlation ID. A group with no entries, such as a rejection, still carries its event.
+Every entry group carries exactly one event (DR-001), so every committed group becomes exactly one event on the outbox and one record on Kafka. A cross-shard transfer is three groups (the debit and the outcome on the source, the credit or refusal on the destination), so it produces three events, linked by their correlation ID. A group with no entries, such as a rejection, still carries its event.
 
 The engine supplies the event as part of the group:
 
@@ -76,19 +177,35 @@ record EventEnvelope(
 ### Payload format
 
 - **JSON in UTF-8**, with `lowerCamelCase` field names, amounts as integers in minor units, and no floating-point numbers.
-- **No timestamps in payloads.** Event time and recorded time are in the envelope. Keeping them out of the payload means a retried command produces an identical event, which DR-001's duplicate check relies on.
-- **Typed in `contracts`.** Each event type is a record implementing `LedgerEvent` (`type()`, `schemaVersion()`, `toJson()`). `toJson()` is a small hand-written encoder with a fixed field order and no whitespace, so the same event always gives the same bytes, in the simulator and live. `contracts` stays JDK-only.
+- **No absolute times in payloads; durations are allowed.** Event time and recorded time are in the envelope. Keeping them out of the payload means a retried command produces an identical event, which DR-001's duplicate check relies on. A duration such as a reservation's `ttlMillis` is the same on every retry; the deadline it implies is derived from the group's recorded time.
+- **Every payload carries what was asked for,** next to what happened: a `command` object with the client command's canonical encoding (its fields without key or event time) for groups under `K`, the step request's fields for step groups (`K/credit`, `K/outcome`), and the reservation for an expiry. The engine compares a retry against it (see "Retries and reused keys"), and the ledger explorer and history can show the request next to its outcome.
+- **Typed in `contracts`.** Each event type is a record implementing `LedgerEvent` (`type()`, `schemaVersion()`, `toJson()`). `toJson()` is a small hand-written encoder with a fixed field order and no whitespace, so the same event always gives the same bytes, in the simulator and live. `contracts` stays JDK-only. Commands have an encoder with the same rules, used for the `command` object.
+- **Defaults are left out of the canonical encoding.** Each optional field declares its default (absent or `null`, `0`, `false`, an empty list, or an enum constant such as `toleranceProfile` `NONE`), and the default never changes once the field is published. The encoder omits a field whose value equals its default; required fields are always written, even when they are 0. So adding an optional field to a command or an event later does not change the bytes of an old one, and an old retry is not mistaken for a conflict.
 - **Storage never parses payloads.** Consumers in `api` read them with Jackson.
 - Binary formats (Protobuf, Avro) and anything that needs a schema registry are out of scope. A later record can supersede this if payload size ever matters.
 
 ### Event types
 
-`type` is a dotted string, `<domain>.<thing>.<past-tense verb>`. The engine owns the list; this record fixes the shape. Proposed first set, matching the reservation endings in DR-003:
+`type` is a dotted string, `<domain>.<thing>.<past-tense verb>`. The engine owns the list; this record fixes the shape. The list matches the reservation endings in DR-003 and the step keys in "Commands":
 
-- `ledger.account.opened`, `ledger.account.limits-changed`
-- `ledger.transfer.committed`, `ledger.transfer.rejected`, `ledger.transfer.cancelled`
-- `ledger.reservation.opened`, `ledger.reservation.captured` (not final), `ledger.reservation.settled`, `ledger.reservation.partly-settled`, `ledger.reservation.released`, `ledger.reservation.expired`
-- Later, additively: `ledger.reservation.increased` and `ledger.refund.committed` (A7), `card.authorization.stood-in` (A9)
+| When | Type | Key | Entries |
+| --- | --- | --- | --- |
+| Weeks 1–2 | `ledger.account.opened`, `ledger.account.limits-changed` | `K` | none |
+| | `ledger.transfer.committed` (same shard, and deposits) | `K` | yes |
+| | `ledger.reservation.opened` (payload carries `ttlMillis`) | `K` | yes |
+| | `ledger.reservation.captured` (not final), `ledger.reservation.settled`, `ledger.reservation.partly-settled`, `ledger.reservation.released` | `K` | yes |
+| | `ledger.reservation.expired` | `<reserve key>/expire` | yes |
+| | `ledger.command.rejected` (payload: `command`, with its type, and `reason`) | `K` | none |
+| Weeks 3–4, A5 | `ledger.transfer.debited` (source: account to transit) | `K` | yes |
+| | `ledger.transfer.credited` (destination: transit to account) | `K/credit` | yes |
+| | `ledger.transfer.refused` (the destination says no, with a reason code) | `K/credit` | none |
+| | `ledger.transfer.completed` | `K/outcome` | none |
+| | `ledger.transfer.cancelled` (transit back to the account) | `K/outcome` | yes |
+| A7 | `ledger.reservation.increased`, `ledger.refund.committed` | `K` | yes |
+| A9 | `card.authorization.stood-in`, and the booking when the account's shard returns; names reserved here, fixed in the A9 spec | `K/standin` | A9 |
+
+- **One rejection type for every command.** A consumer that only cares about transfers filters on `command.type`. A new command can be rejected without a new event type.
+- **The destination's refusal is not a rejection.** It is a saga step the source acts on, not an answer to a client, so it has its own type.
 
 ### What storage guarantees downstream
 
@@ -141,5 +258,9 @@ record EventEnvelope(
 Need the other owners' sign-off before this record is Accepted:
 
 1. **(David)** Is one event per group enough, or is there a case that needs two events from one atomic write?
+   **Answer (David): one event per group.** No engine step needs two: a final capture that releases the rest is one `partly-settled` event with both amounts, an expiry after captures is one `expired` event, a cross-shard cancel is one `cancelled` event, and an account opened with money in it is two commands (`OpenAccount`, then `Deposit`).
 2. **(David)** The event types the engine will emit in weeks 1–2 and 3–4, so B4 and B7 can be written against a stable list.
+   **Answer (David):** the table under "Event types", including the cross-shard steps (`debited`, `credited`, `refused`, `completed`, `cancelled`) and one generic `ledger.command.rejected` in place of `ledger.transfer.rejected`. Payloads carry no absolute times; durations such as `ttlMillis` are allowed.
 3. **(David)** Account opening and limit changes as commands with empty groups, as proposed under "Commands".
+   **Answer (David): yes,** `OpenAccount` and `ChangeLimits`, each writing an empty group with its event. The overdraft limit is the only per-account limit. Stand-in caps are bank-wide constants (DR-003), because the node that approves a stand-in cannot read the account's shard.
+4. **(Radu)** Should `EventEnvelope` carry the group's `List<Entry> entries`? The publisher already builds the envelope from the `CommittedGroup`, so nothing would be stored twice. Without it, history must work out per-account amounts from every payload type to show "−12.50 on acc-7", and invariant 8 compares amounts per account; with it, consumers show amounts without knowing every event type.
