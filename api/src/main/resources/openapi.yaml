@@ -1,0 +1,743 @@
+openapi: 3.1.1
+info:
+  title: Glass Vault customer API
+  version: 0.1.0
+  summary: Accounts, transfers and history for the Glass Vault customer app.
+  description: |
+    The contract between the web apps and the backend. Spec: docs/specs/D0.3-openapi.md.
+
+    - Changes are additive only. Clients treat an enum value they don't know as "unknown".
+    - Money is an integer in minor units, in the bank's single currency, with no currency code.
+    - Times are epoch milliseconds in UTC.
+    - Errors are application/problem+json (RFC 9457); clients branch on `code`.
+    - Business rejections are not errors: they come back as a transfer with status REJECTED.
+
+    Glass Vault is a demo bank with a fictional brand. No real money, fake data only.
+  license:
+    name: MIT
+    identifier: MIT
+servers:
+  - url: /api
+    description: Same origin as the web app
+security:
+  - bearerAuth: []
+tags:
+  - name: accounts
+    description: The caller's accounts and their balances.
+  - name: transfers
+    description: Sending money to another customer, and its status.
+  - name: history
+    description: What moved the account's money, newest first.
+
+paths:
+  /accounts:
+    get:
+      operationId: listAccounts
+      summary: List the caller's accounts
+      description: The caller's customer accounts, ordered by ID, with balances read from the ledger.
+      tags: [accounts]
+      responses:
+        '200':
+          description: The caller's accounts.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AccountList'
+              examples:
+                default:
+                  summary: One account with open reservations, one in its overdraft
+                  value:
+                    accounts:
+                      - id: acc-7
+                        booked: 190300
+                        reserved: 12500
+                        available: 177800
+                        overdraftLimit: 0
+                      - id: acc-12
+                        booked: -3200
+                        reserved: 0
+                        available: -3200
+                        overdraftLimit: 50000
+                empty:
+                  summary: No accounts yet
+                  value:
+                    accounts: []
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '503':
+          $ref: '#/components/responses/ShardUnavailable'
+        '500':
+          $ref: '#/components/responses/Internal'
+
+  /accounts/{accountId}/transfers:
+    parameters:
+      - $ref: '#/components/parameters/AccountIdPath'
+    post:
+      operationId: createTransfer
+      summary: Send money to another customer
+      description: |
+        Sends money from the path account to another customer account. The api builds the
+        scoped key `<client>/<accountId>/<Idempotency-Key>` (DR-004), so every retry with the
+        same key returns the same transfer in its current state and never pays twice.
+
+        Returns 201 for every recorded decision, including REJECTED, on the first call and on
+        retries. A 504 means the outcome is unknown: retry with the same key.
+      tags: [transfers]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TransferRequest'
+            examples:
+              default:
+                value:
+                  to: acc-31
+                  amount: 2500
+      responses:
+        '201':
+          description: The decision recorded under the key.
+          headers:
+            Location:
+              description: The transfer's URL, for `getTransfer`.
+              schema:
+                type: string
+              example: /api/accounts/acc-7/transfers/7f3c9a2e-5b1d-4c8e-9a6f-2d4b8e1c0a37
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Transfer'
+              examples:
+                completed:
+                  $ref: '#/components/examples/TransferCompleted'
+                pending:
+                  $ref: '#/components/examples/TransferPending'
+                cancelled-unknown-account:
+                  $ref: '#/components/examples/TransferCancelledUnknownAccount'
+                rejected-insufficient-funds:
+                  $ref: '#/components/examples/TransferRejectedInsufficientFunds'
+        '400':
+          $ref: '#/components/responses/TransferValidationFailed'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/IdempotencyConflict'
+        '503':
+          $ref: '#/components/responses/ShardUnavailable'
+        '504':
+          $ref: '#/components/responses/Timeout'
+        '500':
+          $ref: '#/components/responses/Internal'
+
+  /accounts/{accountId}/transfers/{transferId}:
+    parameters:
+      - $ref: '#/components/parameters/AccountIdPath'
+      - $ref: '#/components/parameters/TransferIdPath'
+    get:
+      operationId: getTransfer
+      summary: Get a transfer's status
+      description: |
+        The status query of DR-004: answered from the decisions recorded under the scoped key.
+        The api builds that key from the caller's token, the path account and `transferId`,
+        so a client only ever finds its own transfers.
+
+        A 404 means no decision is recorded under the key yet. It does not prove the transfer
+        will never happen: to settle an unknown outcome, retry the POST with the same key.
+      tags: [transfers]
+      responses:
+        '200':
+          description: The transfer in its current state.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Transfer'
+              examples:
+                completed:
+                  $ref: '#/components/examples/TransferCompleted'
+                pending:
+                  $ref: '#/components/examples/TransferPending'
+                cancelled-unknown-account:
+                  $ref: '#/components/examples/TransferCancelledUnknownAccount'
+                rejected-insufficient-funds:
+                  $ref: '#/components/examples/TransferRejectedInsufficientFunds'
+        '400':
+          $ref: '#/components/responses/ValidationFailed'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/ShardUnavailable'
+        '500':
+          $ref: '#/components/responses/Internal'
+
+  /accounts/{accountId}/history:
+    parameters:
+      - $ref: '#/components/parameters/AccountIdPath'
+    get:
+      operationId: listHistory
+      summary: List the account's history
+      description: |
+        One row per committed entry group with at least one entry on the account or on its
+        `:reserved` sub-account, newest first by the shard's sequence (recorded order).
+        The cursor encodes the last sequence returned, so paging never skips or repeats a row.
+      tags: [history]
+      parameters:
+        - name: limit
+          in: query
+          description: How many rows to return.
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 20
+        - name: cursor
+          in: query
+          description: The previous page's `nextCursor`. Omit it for the first page.
+          schema:
+            type: string
+            pattern: '^[A-Za-z0-9_-]{1,256}$'
+      responses:
+        '200':
+          description: One page of history.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HistoryPage'
+              examples:
+                default:
+                  summary: A first page with a transfer, a reservation and its captures
+                  value:
+                    items:
+                      - id: shard-1/421
+                        type: ledger.reservation.opened
+                        correlationId: card-network/acc-7/auth-1077
+                        counterparty: ext:card-network
+                        bookedChange: 0
+                        reservedChange: 12500
+                        eventTime: 1797428842000
+                        recordedTime: 1797428842415
+                      - id: shard-1/418
+                        type: ledger.reservation.partly-settled
+                        correlationId: card-network/acc-7/auth-1042
+                        counterparty: ext:card-network
+                        bookedChange: -4200
+                        reservedChange: -6000
+                        eventTime: 1797322509000
+                        recordedTime: 1797322509130
+                      - id: shard-1/415
+                        type: ledger.transfer.committed
+                        correlationId: customer-7/acc-7/7f3c9a2e-5b1d-4c8e-9a6f-2d4b8e1c0a37
+                        counterparty: acc-31
+                        bookedChange: -2500
+                        reservedChange: 0
+                        eventTime: 1797240600000
+                        recordedTime: 1797240600052
+                      - id: shard-1/409
+                        type: ledger.reservation.captured
+                        correlationId: card-network/acc-7/auth-1042
+                        counterparty: ext:card-network
+                        bookedChange: -3000
+                        reservedChange: -3000
+                        eventTime: 1797189602000
+                        recordedTime: 1797189602210
+                      - id: shard-1/402
+                        type: ledger.reservation.opened
+                        correlationId: card-network/acc-7/auth-1042
+                        counterparty: ext:card-network
+                        bookedChange: 0
+                        reservedChange: 9000
+                        eventTime: 1797077131000
+                        recordedTime: 1797077131040
+                    nextCursor: c2VxOjQwMg
+                    catchingUp: false
+                last-page:
+                  summary: The last page
+                  value:
+                    items:
+                      - id: shard-1/388
+                        type: ledger.transfer.committed
+                        correlationId: customer-3/acc-3/rent-december
+                        counterparty: acc-3
+                        bookedChange: 50000
+                        reservedChange: 0
+                        eventTime: 1796838130000
+                        recordedTime: 1796838130077
+                      - id: shard-1/12
+                        type: ledger.transfer.committed
+                        correlationId: funding/acc-7/seed-acc-7
+                        counterparty: ext:funding
+                        bookedChange: 150000
+                        reservedChange: 0
+                        eventTime: 1796112000000
+                        recordedTime: 1796112000019
+                    nextCursor: null
+                    catchingUp: false
+                catching-up:
+                  summary: The read model is behind the ledger
+                  value:
+                    items:
+                      - id: shard-1/415
+                        type: ledger.transfer.committed
+                        correlationId: customer-7/acc-7/7f3c9a2e-5b1d-4c8e-9a6f-2d4b8e1c0a37
+                        counterparty: acc-31
+                        bookedChange: -2500
+                        reservedChange: 0
+                        eventTime: 1797240600000
+                        recordedTime: 1797240600052
+                    nextCursor: null
+                    catchingUp: true
+                empty:
+                  summary: No history yet
+                  value:
+                    items: []
+                    nextCursor: null
+                    catchingUp: false
+        '400':
+          $ref: '#/components/responses/ValidationFailed'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/ShardUnavailable'
+        '500':
+          $ref: '#/components/responses/Internal'
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: An access token from Keycloak (C5). Until C5, the web apps send a fixed development token.
+
+  parameters:
+    AccountIdPath:
+      name: accountId
+      in: path
+      required: true
+      description: One of the caller's customer accounts. Any other account answers 404.
+      schema:
+        $ref: '#/components/schemas/CustomerAccountId'
+    TransferIdPath:
+      name: transferId
+      in: path
+      required: true
+      description: The `Idempotency-Key` the transfer was sent with.
+      schema:
+        $ref: '#/components/schemas/ClientKey'
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: |
+        The client key for this payment attempt (DR-004). Create it once per attempt and send
+        the same key on every retry. A missing or malformed key is a 400.
+      schema:
+        $ref: '#/components/schemas/ClientKey'
+
+  schemas:
+    Money:
+      description: An amount in minor units of the bank's single currency.
+      type: integer
+      format: int64
+      minimum: -9007199254740991
+      maximum: 9007199254740991
+    PositiveMoney:
+      description: A positive amount in minor units, small enough for a JavaScript number.
+      type: integer
+      format: int64
+      minimum: 1
+      maximum: 9007199254740991
+    EpochMillis:
+      description: Epoch milliseconds, UTC.
+      type: integer
+      format: int64
+      minimum: 0
+      maximum: 9007199254740991
+    CustomerAccountId:
+      description: A customer account (DR-004).
+      type: string
+      pattern: '^acc-[0-9]+$'
+      examples: [acc-7]
+    AccountId:
+      description: |
+        Any ledger account in DR-004's grammar: `acc-<n>`, `bank:<name>`, `ext:<name>` and others.
+      type: string
+      pattern: '^[a-z0-9-]+(:[a-z0-9-]+)*$'
+      examples: [ext:card-network]
+    ClientKey:
+      description: A client's idempotency key (DR-004).
+      type: string
+      pattern: '^[A-Za-z0-9_-]{1,64}$'
+      examples: [7f3c9a2e-5b1d-4c8e-9a6f-2d4b8e1c0a37]
+
+    AccountList:
+      type: object
+      required: [accounts]
+      properties:
+        accounts:
+          type: array
+          items:
+            $ref: '#/components/schemas/Account'
+    Account:
+      description: |
+        Balances read from the ledger. `booked = available + reserved` (DR-001), `reserved >= 0`
+        and `available >= -overdraftLimit` (invariant 3).
+      type: object
+      required: [id, booked, reserved, available, overdraftLimit]
+      properties:
+        id:
+          $ref: '#/components/schemas/CustomerAccountId'
+        booked:
+          description: Available plus reserved.
+          allOf:
+            - $ref: '#/components/schemas/Money'
+        reserved:
+          description: Money set aside for open reservations (the `:reserved` sub-account).
+          allOf:
+            - $ref: '#/components/schemas/Money'
+          minimum: 0
+        available:
+          description: What can be spent now. Never below `-overdraftLimit`.
+          allOf:
+            - $ref: '#/components/schemas/Money'
+        overdraftLimit:
+          description: How far `available` may go below zero (DR-004). Default 0.
+          allOf:
+            - $ref: '#/components/schemas/Money'
+          minimum: 0
+
+    TransferRequest:
+      type: object
+      required: [to, amount]
+      additionalProperties: false
+      properties:
+        to:
+          description: The customer account to pay. Must differ from the path account.
+          allOf:
+            - $ref: '#/components/schemas/CustomerAccountId'
+        amount:
+          $ref: '#/components/schemas/PositiveMoney'
+    Transfer:
+      description: |
+        A transfer and the decision recorded under its key. `reason` is present exactly when
+        `status` is REJECTED or CANCELLED.
+      type: object
+      required: [id, from, to, amount, status, eventTime]
+      properties:
+        id:
+          description: The client's idempotency key.
+          allOf:
+            - $ref: '#/components/schemas/ClientKey'
+        from:
+          $ref: '#/components/schemas/CustomerAccountId'
+        to:
+          $ref: '#/components/schemas/CustomerAccountId'
+        amount:
+          $ref: '#/components/schemas/PositiveMoney'
+        status:
+          $ref: '#/components/schemas/TransferStatus'
+        reason:
+          $ref: '#/components/schemas/ReasonCode'
+        eventTime:
+          description: When the bank received the first request.
+          allOf:
+            - $ref: '#/components/schemas/EpochMillis'
+    TransferStatus:
+      description: |
+        COMPLETED and REJECTED are final at once. PENDING (cross-shard, from A5) moves to
+        COMPLETED or CANCELLED and never changes after that.
+      type: string
+      enum: [PENDING, COMPLETED, CANCELLED, REJECTED]
+    ReasonCode:
+      description: Why the engine said no, as recorded under the key (DR-004). New codes are added later.
+      type: string
+      enum:
+        - INSUFFICIENT_FUNDS
+        - UNKNOWN_ACCOUNT
+        - UNKNOWN_RESERVATION
+        - ACCOUNT_EXISTS
+        - RESERVATION_CLOSED
+        - ABOVE_TOLERANCE
+        - DEBT_OUTSTANDING
+
+    HistoryPage:
+      type: object
+      required: [items, nextCursor, catchingUp]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/HistoryItem'
+        nextCursor:
+          description: Pass as `cursor` for the next page; null on the last page.
+          type: [string, 'null']
+        catchingUp:
+          description: True while the read model behind history is behind the ledger (invariant 8).
+          type: boolean
+    HistoryItem:
+      description: |
+        One committed entry group that moved the account's money. The change in available
+        balance is `bookedChange - reservedChange`.
+      type: object
+      required: [id, type, correlationId, bookedChange, reservedChange, eventTime, recordedTime]
+      properties:
+        id:
+          description: The event's identity, `<shard>/<sequence>` (DR-004).
+          type: string
+          pattern: '^[a-z0-9-]+/[0-9]+$'
+          examples: [shard-1/415]
+        type:
+          description: The DR-004 event type. Open-ended; show a generic label for an unknown one.
+          type: string
+          examples: [ledger.transfer.committed]
+        correlationId:
+          description: Links the rows of one transfer or reservation.
+          type: string
+        counterparty:
+          description: The other side of the move, when there is one.
+          allOf:
+            - $ref: '#/components/schemas/AccountId'
+        bookedChange:
+          description: Net change of the booked balance.
+          allOf:
+            - $ref: '#/components/schemas/Money'
+        reservedChange:
+          description: Net change of the reserved balance.
+          allOf:
+            - $ref: '#/components/schemas/Money'
+        eventTime:
+          $ref: '#/components/schemas/EpochMillis'
+        recordedTime:
+          $ref: '#/components/schemas/EpochMillis'
+
+    Problem:
+      description: An error, as RFC 9457 problem details. Clients branch on `code`.
+      type: object
+      required: [type, title, status, code]
+      properties:
+        type:
+          type: string
+          format: uri-reference
+          default: about:blank
+        title:
+          type: string
+        status:
+          type: integer
+          minimum: 400
+          maximum: 599
+        detail:
+          type: string
+        code:
+          $ref: '#/components/schemas/ProblemCode'
+        errors:
+          description: Only with VALIDATION_FAILED, one item per bad field.
+          type: array
+          items:
+            $ref: '#/components/schemas/FieldError'
+    FieldError:
+      type: object
+      required: [detail]
+      properties:
+        pointer:
+          description: JSON Pointer into the request body.
+          type: string
+        parameter:
+          description: A path or query parameter.
+          type: string
+        header:
+          description: A request header.
+          type: string
+        detail:
+          type: string
+    ProblemCode:
+      type: string
+      enum:
+        - VALIDATION_FAILED
+        - UNAUTHENTICATED
+        - NOT_FOUND
+        - IDEMPOTENCY_CONFLICT
+        - SHARD_UNAVAILABLE
+        - TIMEOUT
+        - INTERNAL
+
+  examples:
+    TransferCompleted:
+      summary: Completed
+      value:
+        id: 7f3c9a2e-5b1d-4c8e-9a6f-2d4b8e1c0a37
+        from: acc-7
+        to: acc-31
+        amount: 2500
+        status: COMPLETED
+        eventTime: 1797240600000
+    TransferPending:
+      summary: Pending (cross-shard, from A5)
+      value:
+        id: 0b9d4e7a-2c61-4f3b-8d15-6a7e9c2b4f80
+        from: acc-7
+        to: acc-58
+        amount: 12000
+        status: PENDING
+        eventTime: 1797246165000
+    TransferCancelledUnknownAccount:
+      summary: Cancelled by the destination (cross-shard, from A5)
+      value:
+        id: 5e2a8c1f-7b34-4d9e-a6c0-3f1b9d7e2a54
+        from: acc-7
+        to: acc-404
+        amount: 7500
+        status: CANCELLED
+        reason: UNKNOWN_ACCOUNT
+        eventTime: 1797246165000
+    TransferRejectedInsufficientFunds:
+      summary: Rejected for insufficient funds
+      value:
+        id: c4f1a9e3-6d2b-4e87-b5a0-9e3c7d1f2b68
+        from: acc-12
+        to: acc-31
+        amount: 60000
+        status: REJECTED
+        reason: INSUFFICIENT_FUNDS
+        eventTime: 1797246165000
+
+  responses:
+    ValidationFailed:
+      description: A path or query parameter is malformed.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          examples:
+            invalid-parameter:
+              value:
+                type: about:blank
+                title: Bad Request
+                status: 400
+                code: VALIDATION_FAILED
+                detail: The request has invalid fields.
+                errors:
+                  - parameter: accountId
+                    detail: Must be a customer account, such as acc-7.
+    TransferValidationFailed:
+      description: The request is malformed. Nothing was recorded.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          examples:
+            missing-idempotency-key:
+              value:
+                type: about:blank
+                title: Bad Request
+                status: 400
+                code: VALIDATION_FAILED
+                detail: The request has invalid fields.
+                errors:
+                  - header: Idempotency-Key
+                    detail: Required, 1 to 64 of A-Z, a-z, 0-9, _ and -.
+            invalid-amount:
+              value:
+                type: about:blank
+                title: Bad Request
+                status: 400
+                code: VALIDATION_FAILED
+                detail: The request has invalid fields.
+                errors:
+                  - pointer: /amount
+                    detail: Must be a whole number of minor units, from 1 to 9007199254740991.
+    Unauthenticated:
+      description: The token is missing or invalid.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          examples:
+            unauthenticated:
+              value:
+                type: about:blank
+                title: Unauthorized
+                status: 401
+                code: UNAUTHENTICATED
+    NotFound:
+      description: |
+        The path account is not one of the caller's accounts, or no decision is recorded
+        under the transfer ID yet.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          examples:
+            not-found:
+              value:
+                type: about:blank
+                title: Not Found
+                status: 404
+                code: NOT_FOUND
+    IdempotencyConflict:
+      description: The key is already recorded for a different request. Nothing was written.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          examples:
+            idempotency-conflict:
+              value:
+                type: about:blank
+                title: Conflict
+                status: 409
+                code: IDEMPOTENCY_CONFLICT
+                detail: This Idempotency-Key was already used for a different request.
+    ShardUnavailable:
+      description: The account's shard cannot be reached. Nothing happened; retry with the same key.
+      headers:
+        Retry-After:
+          description: Seconds to wait before retrying.
+          schema:
+            type: integer
+            minimum: 0
+          example: 2
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          examples:
+            shard-unavailable:
+              value:
+                type: about:blank
+                title: Service Unavailable
+                status: 503
+                code: SHARD_UNAVAILABLE
+    Timeout:
+      description: No answer came back. The outcome is unknown; retry the POST with the same key.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          examples:
+            timeout:
+              value:
+                type: about:blank
+                title: Gateway Timeout
+                status: 504
+                code: TIMEOUT
+                detail: The outcome is unknown. Retry with the same Idempotency-Key.
+    Internal:
+      description: Anything else.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          examples:
+            internal:
+              value:
+                type: about:blank
+                title: Internal Server Error
+                status: 500
+                code: INTERNAL
