@@ -25,13 +25,13 @@ The interface is a plain Java `Storage` type in `contracts`, with no framework o
 
 ### The unit of writing: the entry group
 
-The engine writes **entry groups**, the term from DR-003: the entries one command commits together on one shard, with their event. A cross-shard transfer is two groups, one per shard, each balanced through that shard's transit account.
+The engine writes **entry groups**, the term from DR-003: the entries one command commits together on one shard, with their event. A cross-shard transfer is three groups, each balanced on its own shard: the debit into transit and the outcome on the source, the credit or refusal on the destination (DR-004).
 
 - **One sequence number per group.** Sequence numbers are per shard, start at 1, go up by one per committed group and never have gaps. `(shard, sequence)` identifies a group, its event (DR-004) and its audit link (DR-003, invariant 11).
 - **Event time is per group.** The command sets it once at the ingress (DR-002), and every group the command produces carries it.
 - **Recorded time is per group,** stamped by storage at commit from the node's `Clock`: `max(clock.now(), the previous group's recorded time)`, so it never goes backwards along the log. The recorded-time view "as of t" is therefore always a prefix of the log.
 - **Corrections are new groups, never edits.** The interface has no update or delete. A correction is a new group, usually with an earlier event time, so it shows in the past in the event-time view and only from its recorded time on in the recorded-time view (DR-003).
-- **A group may have no entries.** It then records a decision durably and under its key: a rejected command (so a retry gets the same answer, DR-003), a saga step, or an account being opened or its limits changed (DR-004). Account settings are therefore in the log too, so recovery and the checker rebuild each account's overdraft limit and stand-in caps from it.
+- **A group may have no entries.** It then records a decision durably and under its key: a rejected command (so a retry gets the same answer, DR-003), a saga step, or an account being opened or its limits changed (DR-004). Account settings are therefore in the log too, so recovery and the checker rebuild each account's overdraft limit from it. Stand-in caps are bank-wide constants, not account settings (DR-003, DR-004).
 
 ### Types
 
@@ -95,9 +95,9 @@ interface Storage {
 
 ### Accounts and reservations
 
-- **`AccountId` is opaque to storage:** it only compares the strings. The engine owns the naming, written down in DR-004's command half. Proposal: a customer account `acc-7`, its reserved sub-account `acc-7:reserved`, its stand-in receivable `acc-7:standin`, transit accounts `transit:<shard>:<shard>` and external accounts `ext:<name>`.
+- **`AccountId` is opaque to storage:** it only compares the strings. The engine owns the naming, defined in DR-004's command half: a customer account `acc-7`, its reserved sub-account `acc-7:reserved`, its receivables `acc-7:standin` and `acc-7:tolerance`, transit accounts `transit:<from>:<to>`, bank-owned accounts `bank:<name>` and external accounts `ext:<name>`. `contracts` adds factories and queries on `AccountId` and its constructor checks the grammar, so storage rejects a malformed ID.
 - **One reserved sub-account per account,** as DR-003 checks it: it equals the sum of the remaining amounts of the account's open reservations. Which reservation a group belongs to is its `correlation`. Available balance is `balanceAt(acc-7)`; booked balance is that plus `balanceAt(acc-7:reserved)`.
-- **Reservations are entry groups, not a storage concept.** Example: a card hold of 1,000 on `acc-7`, captured in two parts and ended as `PARTLY_SETTLED` (DR-003). Each line is one group with correlation `res-42`:
+- **Reservations are entry groups, not a storage concept.** Example: a card hold of 1,000 on `acc-7`, captured in two parts and ended as `PARTLY_SETTLED` (DR-003). Each line is one group with correlation `card-network/acc-7/auth-42`, the reserve command's scoped key (DR-004):
   1. **Reserve 1,000:** debit `acc-7` 1,000, credit `acc-7:reserved` 1,000.
   2. **Capture 300, not final:** debit `acc-7:reserved` 300, credit `ext:card-network` 300. The reservation stays `OPEN`.
   3. **Final capture 200, releasing the rest:** debit `acc-7:reserved` 700, credit `ext:card-network` 200, credit `acc-7` 500.
@@ -111,6 +111,7 @@ DR-002 asks storage to keep each node's incarnation number. `beginIncarnation()`
 
 - **Storage core (B2):** on start, it reads its files through `Disk`, checks the length and checksum of every record, truncates a torn tail (DR-002) and rebuilds current balances and the key index. A group is committed exactly when its record was synced.
 - **Engine:** it then calls `beginIncarnation()` and replays `read` from sequence 1. A command whose append may have been cut by the crash is resolved with `find`.
+- **One apply path.** The engine rebuilds its state by passing each committed group through the same `apply(CommittedGroup)` it calls after a live append; there is no separate replay code, so recovery and normal running cannot drift apart. `apply` only updates in-memory state: it never sends a message or sets a timer. After a live append, the engine applies the group and then performs the effects it calls for. On start, it applies every group and then works out the effects once from the final state: it sets expiry timers again (a deadline that passed during the crash fires at once) and resends the credit request of every cross-shard transfer with no `K/outcome`.
 
 ### Out of scope here, added later and additively
 
@@ -145,6 +146,10 @@ Consistent snapshots (B5), as-of queries by event time and by recorded time (B8)
 Need David's sign-off before this record is Accepted:
 
 1. **Account naming:** is the proposed grammar right, or should `AccountId` be structured (owner and kind) so the compiler enforces it?
+   **Answer (David):** keep `record AccountId(String value)`, add factories, queries and grammar validation on it in `contracts`. A structured record with an enum kind would put an enum in storage's hash keys, which DR-002 bans. Grammar in DR-004, adding `acc-<n>:tolerance` and `bank:<name>`; transit, bank-owned and external accounts exist on several shards under one ID, and their balance is the sum of the copies.
 2. **Empty groups:** does the engine record rejections, saga steps, account openings and limit changes as groups with no entries?
+   **Answer (David): yes,** every decision made under a key is a group, with no entries if no money moves. Every event payload carries the canonical encoding of what was asked for, so the engine calls `find` before deciding and tells a retry (same encoding: answer with the recorded outcome) from a reused key (different encoding: `IDEMPOTENCY_CONFLICT`, nothing written). `SHARD_UNAVAILABLE`, `TIMEOUT` and `IDEMPOTENCY_CONFLICT` are never recorded.
 3. **Keys:** how does the engine compose a group's key from the command's key (scoped by client, DR-003), including the destination leg of a cross-shard transfer, for example `<command key>/credit`? DR-003's invariant 2 groups entry groups by key, so it depends on this rule.
+   **Answer (David):** the ingress scopes keys by client **and home account**, `<client>/<home account>/<client key>`, so per-shard storage enforces uniqueness completely; scoping by client alone could not stop one key being applied on two shards. Step keys add a fixed suffix: `K/credit` for the destination's credit or refusal, `K/outcome` for the source's completed or cancelled, `<reserve key>/expire`, `K/standin`. Credit and refusal share one key, and so do completed and cancelled, so storage guarantees each side commits one decision. Invariant 2 groups by the base key. Details in DR-004.
 4. **Recovery:** are `read` and `find` enough, or does the engine need reads by correlation ID?
+   **Answer (David): `read` and `find` are enough.** The engine replays the whole log on every start through the same apply function it uses live (see "Recovery"); every payload carries what recovery needs, such as `ttlMillis`. Starting from a consistent snapshot (B5) can be added later, additively.
