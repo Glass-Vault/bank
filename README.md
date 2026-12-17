@@ -129,6 +129,27 @@ docker compose down                # stop them when you are done
 
 PostgreSQL listens on `localhost:5432` and Kafka on `localhost:9092`. Ports can be changed in `.env`.
 
+## API contract
+
+The web apps and the backend share one OpenAPI document, [`api/src/main/resources/openapi.yaml`](api/src/main/resources/openapi.yaml). It is written by hand and changes additively only; its design is in [the D0.3 spec](docs/specs/D0.3-openapi.md).
+
+- **Typed client.** `web/api-client` (`@glass-vault/api-client`) holds a TypeScript client generated from the document, with `openapi-fetch` and TanStack Query hooks on top. After changing the document, regenerate it and commit `web/api-client/src/schema.ts` with the change:
+
+  ```bash
+  npm run generate:api
+  ```
+
+  CI fails when the committed client is out of date. The generator lives in `web/api-client/codegen`, outside the npm workspaces, because it needs TypeScript 5; the script installs it there by itself.
+- **Lint.** `npm run lint` checks the document with Redocly, including every example against its schema.
+- **Mock server.** [Prism](https://github.com/stoplightio/prism) serves the document's examples on http://localhost:4010, so screens can be built before their endpoints exist:
+
+  ```bash
+  npm run mock                                      # with Node
+  docker compose --profile mock up -d api-mock      # or with Docker
+  ```
+
+  In development, the customer app sends `/api` to the mock. Set `VITE_API_PROXY_TARGET=http://localhost:8080` to use the real `api` instead. Requests need an `Authorization: Bearer <anything>` header. To get another example or an error, send a `Prefer` header, for example `Prefer: example=rejected-insufficient-funds` or `Prefer: code=503`. The mock keeps no state: a `POST` does not change what a later `GET` returns.
+
 Read [CONTRIBUTING.md](CONTRIBUTING.md) before opening your first pull request.
 
 ## License
