@@ -1,0 +1,10 @@
+{
+  "name": "@glass-vault/api-client-codegen",
+  "private": true,
+  "version": "0.0.0",
+  "description": "openapi-typescript, kept out of the npm workspaces because it declares a peer of TypeScript 5 and the workspaces use 6. Run it with npm run generate:api.",
+  "devDependencies": {
+    "openapi-typescript": "7.13.0",
+    "typescript": "5.9.3"
+  }
+}

@@ -2,6 +2,7 @@
   "name": "glass-vault",
   "private": true,
   "workspaces": [
+    "web/api-client",
     "web/customer",
     "web/backoffice"
   ],
@@ -11,6 +12,11 @@
   "scripts": {
     "lint": "npm run lint --workspaces",
     "test": "npm run test --workspaces",
-    "build": "npm run build --workspaces"
+    "build": "npm run build --workspaces",
+    "generate:api": "npm run generate -w @glass-vault/api-client",
+    "mock": "npm run mock -w @glass-vault/api-client"
+  },
+  "scarfSettings": {
+    "enabled": false
   }
 }

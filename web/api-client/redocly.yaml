@@ -1,0 +1,20 @@
+# Lint rules for api/src/main/resources/openapi.yaml, run by `npm run lint`.
+# `recommended` only warns about invalid examples, and warnings don't fail the lint,
+# so the rules that keep the mock server's data honest are raised to errors here.
+extends:
+  - recommended
+
+rules:
+  no-invalid-media-type-examples:
+    severity: error
+    allowAdditionalProperties: false
+  no-invalid-schema-examples:
+    severity: error
+    allowAdditionalProperties: false
+  no-invalid-parameter-examples: error
+  no-unused-components: error
+  operation-4xx-response: error
+  security-defined: error
+
+# No usage data leaves the machine, in development or in CI.
+telemetry: off

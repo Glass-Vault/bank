@@ -1,0 +1,34 @@
+{
+  "name": "@glass-vault/api-client",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "description": "Typed client for the Glass Vault API, generated from api/src/main/resources/openapi.yaml",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "generate": "npm ci --prefix codegen --no-audit --no-fund --loglevel=error && npm exec --prefix codegen -- openapi-typescript ../../api/src/main/resources/openapi.yaml --output src/schema.ts",
+    "mock": "node scripts/check-node.mjs && prism mock ../../api/src/main/resources/openapi.yaml --port 4010",
+    "lint": "redocly lint ../../api/src/main/resources/openapi.yaml && eslint .",
+    "test": "vitest run",
+    "build": "tsc -b"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@redocly/cli": "^2.95.0",
+    "@stoplight/prism-cli": "^5.16.0",
+    "@tanstack/react-query": "^5.108.7",
+    "@types/node": "^24.19.5",
+    "eslint": "^10.17.0",
+    "globals": "^17.15.0",
+    "typescript": "~6.0.3",
+    "typescript-eslint": "^8.76.0",
+    "vitest": "^5.1.2",
+    "yaml": "^2.9.1"
+  },
+  "dependencies": {
+    "openapi-fetch": "^0.17.0",
+    "openapi-react-query": "^0.5.4"
+  }
+}

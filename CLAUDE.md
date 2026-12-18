@@ -32,6 +32,8 @@ npm test -w @glass-vault/customer                              # one workspace (
 npm test -w @glass-vault/customer -- src/App.test.tsx          # one test file
 npm run dev -w @glass-vault/customer                           # http://localhost:5173
 npm run dev -w @glass-vault/backoffice                         # http://localhost:5174
+npm run generate:api                                           # regenerate the TypeScript client after changing the OpenAPI document
+npm run mock                                                   # mock API from the OpenAPI examples on http://localhost:4010
 
 cp .env.example .env                                           # once, before compose
 docker compose up -d --wait                                    # PostgreSQL :5432, Kafka :9092, Keycloak :8081
@@ -97,4 +99,8 @@ Before saying work is done, run `./gradlew build` and, if `web/` changed, `npm r
 - TypeScript is pinned to `~6.0` because typescript-eslint doesn't support 7 yet. Don't bump it with the Vite template.
 - JUnit 6 comes from Spring Boot 4's BOM (`gradle/libs.versions.toml`). Upgrade both together.
 - Keycloak runs on 8081 so that 8080 stays free for `api`.
+- The OpenAPI document is `api/src/main/resources/openapi.yaml`. After changing it, run `npm run generate:api` and commit `web/api-client/src/schema.ts`, or CI fails.
+- `openapi-typescript` declares a peer of TypeScript 5, so it lives in `web/api-client/codegen` with its own lockfile, outside the workspaces. Don't add it to a workspace or turn on `legacy-peer-deps`.
+- Prism serves paths without the `/api` prefix; the customer app's Vite proxy strips it for the mock.
+- Prism needs Node 24.18 or newer. `npm run mock` checks it first and stops below that; on Node 22 use `docker compose --profile mock up -d api-mock`.
 - `docker compose` refuses to start without `.env`: copy `.env.example` first.
