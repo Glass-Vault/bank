@@ -59,12 +59,12 @@ public final class EngineNode implements Node {          // Node: the handler in
 
 - **`onStart`:** `storage.beginIncarnation()`, then `engine.rebuild()`, then perform `engine.recoveryEffects()`. It handles nothing else until this is done.
 - **`onMessage`:**
-  - `CommandRequest(command)`: `engine.handle(command, clock.now())`, perform the effects, then `network.send(from, CommandReply(command.key(), result))`.
-  - `StatusQuery(key)`: answer from `storage.find(key)` alone, as `StatusReply(key, result)`, where `result` is the recorded answer or `NotFound`. A status query never writes and never decides. It backs the API's `GET .../transfers/{id}` (D0.3).
+  - `CommandRequest(command)`: `engine.handle(command, clock.now())`, perform the effects, then `network.send(from, CommandReply(command.key(), result, group))`, where `group` is the committed group under the key (empty only for `IDEMPOTENCY_CONFLICT`).
+  - `StatusQuery(key)`: answer from `storage.find(key)` and `storage.find(key + "/outcome")` alone, as `StatusReply(key, group, outcome)`; both are empty when nothing is recorded. A status query never writes and never decides. It backs the API's `GET .../transfers/{id}` (D0.3), which builds the transfer from the recorded groups (A3).
   - Anything else: ignored and logged.
 - **`onTimer(key)`:** for `expire/<r>`, `engine.expire(r, clock.now())`, then perform the effects. Unknown keys are ignored.
 - **Performing effects:** `SetTimer(key, at)` becomes `clock.setTimer(key, max(0, at − clock.now()))`; `CancelTimer(key)` becomes `clock.cancelTimer(key)`. Effects are performed in the order the engine returns them.
-- **Messages** (`CommandRequest`, `CommandReply`, `StatusQuery`, `StatusReply`) are immutable records in `contracts`, added in D0.2 **(proposed)**. Replies are matched to requests by the key, so no extra request ID is needed.
+- **Messages** (`CommandRequest`, `CommandReply`, `StatusQuery`, `StatusReply`) are immutable records in `contracts`, added in D0.2 **(proposed)**. Replies are matched to requests by the key, so no extra request ID is needed. Replies carry the committed groups, not only the result, so callers can build resources from what was recorded (A3). A3 adds one more read pair, `BalancesQuery` and `BalancesReply`.
 - Every handler runs to the end without waiting for another node (DR-002). The only synchronous call is to `Storage`.
 
 ### Two timestamps
@@ -107,7 +107,7 @@ Written for someone other than David to implement.
 3. `ChangeLimits` raising the limit: accepted. Lowering it below the current overdraft: `LIMIT_BELOW_BALANCE`. Lowering it to exactly the current available balance: accepted.
 4. The same `CommandRequest` delivered twice: two identical replies, one group.
 5. A retry with a later event time: answered from the log, and the committed group keeps the first event time.
-6. `StatusQuery` for an unknown key: `NotFound`. After the command commits: the recorded answer. A status query never writes.
+6. `StatusQuery` for an unknown key: both groups empty. After the command commits: the recorded group. A status query never writes.
 7. `onTimer` for an expired reservation writes the expiry; for an unknown key it does nothing.
 
 **Crash tests, with the storage fake shared across the crash:**
