@@ -102,4 +102,5 @@ Before saying work is done, run `./gradlew build` and, if `web/` changed, `npm r
 - The OpenAPI document is `api/src/main/resources/openapi.yaml`. After changing it, run `npm run generate:api` and commit `web/api-client/src/schema.ts`, or CI fails.
 - `openapi-typescript` declares a peer of TypeScript 5, so it lives in `web/api-client/codegen` with its own lockfile, outside the workspaces. Don't add it to a workspace or turn on `legacy-peer-deps`.
 - Prism serves paths without the `/api` prefix; the customer app's Vite proxy strips it for the mock.
+- Prism needs Node 24.18 or newer. `npm run mock` checks it first and stops below that; on Node 22 use `docker compose --profile mock up -d api-mock`.
 - `docker compose` refuses to start without `.env`: copy `.env.example` first.

@@ -148,6 +148,8 @@ The web apps and the backend share one OpenAPI document, [`api/src/main/resource
   docker compose --profile mock up -d api-mock      # or with Docker
   ```
 
+  `npm run mock` needs Node 24.18 or newer, because Prism does; on an older Node it stops with a message. The Docker command works with any Node version.
+
   In development, the customer app sends `/api` to the mock. Set `VITE_API_PROXY_TARGET=http://localhost:8080` to use the real `api` instead. Requests need an `Authorization: Bearer <anything>` header. To get another example or an error, send a `Prefer` header, for example `Prefer: example=rejected-insufficient-funds` or `Prefer: code=503`. The mock keeps no state: a `POST` does not change what a later `GET` returns.
 
 Read [CONTRIBUTING.md](CONTRIBUTING.md) before opening your first pull request.

@@ -9,7 +9,7 @@
   },
   "scripts": {
     "generate": "npm ci --prefix codegen --no-audit --no-fund --loglevel=error && npm exec --prefix codegen -- openapi-typescript ../../api/src/main/resources/openapi.yaml --output src/schema.ts",
-    "mock": "prism mock ../../api/src/main/resources/openapi.yaml --port 4010",
+    "mock": "node scripts/check-node.mjs && prism mock ../../api/src/main/resources/openapi.yaml --port 4010",
     "lint": "redocly lint ../../api/src/main/resources/openapi.yaml && eslint .",
     "test": "vitest run",
     "build": "tsc -b"
